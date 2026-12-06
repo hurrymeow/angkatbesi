@@ -5,6 +5,7 @@ Gym logbook PWA. Log sets, build routines, review history. All data stays in the
 ## Features
 
 - Train, Routine and History tabs.
+- Body view in History: log waist and shoulder in cm, with shoulder-to-waist ratio and trends.
 - Rest timer that counts to a fixed end time and notifies on finish.
 - Optional AI routine builder. Uses your own Gemini key, called straight from the browser.
 - Optional send of finished workouts to Google Health (`health.js`).

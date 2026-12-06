@@ -217,6 +217,7 @@ function defaultState() {
     },
     history: [],
     activities: [],
+    measurements: [],
     activeWorkoutDraft: null,
     lastExportAt: null,
     ui: {
@@ -243,6 +244,7 @@ function loadState() {
       ...parsed,
       routine: { ...base.routine, ...(parsed.routine || {}) },
       activities: Array.isArray(parsed.activities) ? parsed.activities : [],
+      measurements: Array.isArray(parsed.measurements) ? parsed.measurements : [],
       ui: { ...base.ui, ...(parsed.ui || {}) }
     };
   } catch (e) {
@@ -1630,6 +1632,7 @@ function renderSheet() {
     case 'ai': body = renderAiSheet(); break;
     case 'pet': body = renderPetSheet(); break;
     case 'sport': body = renderSportSheet(); break;
+    case 'measure': body = renderMeasureSheet(); break;
     case 'edit-entry': body = renderEditEntrySheet(); break;
     case 'rename-exercise': body = renderRenameSheet(); break;
   }
@@ -1930,14 +1933,144 @@ function renderExerciseSheet() {
   `;
 }
 
+// ---------- Body measurements (cm) ----------
+function todayLocalDate() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function formatShortDate(ymd) {
+  const d = new Date(ymd + 'T00:00:00');
+  if (isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+function measurementsAsc() {
+  return state.measurements.filter(m => m && /^\d{4}-\d{2}-\d{2}$/.test(m.date)).slice().sort((a, b) => a.date.localeCompare(b.date));
+}
+
+function ratioOf(shoulder, waist) {
+  return isNum(shoulder) && isNum(waist) && Number(waist) > 0 ? Number(shoulder) / Number(waist) : null;
+}
+
+function renderBodyView() {
+  const asc = measurementsAsc();
+  const add = `<button class="btn primary" data-action="open-measure">Add measurement</button>`;
+  if (asc.length === 0) {
+    return `<div class="empty-state"><p>No measurements yet.</p>
+      <p>Tape at the navel after a relaxed breath out. Shoulders at the widest point of the delts, arms relaxed.</p>
+      <div class="mt-3">${add}</div></div>`;
+  }
+  const withVal = (k) => asc.filter(m => isNum(m[k]));
+  const lastWaist = withVal('waist').slice(-1)[0];
+  const lastShoulder = withVal('shoulder').slice(-1)[0];
+  const ratio = ratioOf(lastShoulder && lastShoulder.shoulder, lastWaist && lastWaist.waist);
+  const rows = asc.map(m => ({ ...m, ratio: ratioOf(m.shoulder, m.waist) })).filter(r => r.ratio != null);
+  const delta = (arr, fmt) => arr.length >= 2 ? fmt(arr[arr.length - 1] - arr[0]) : null;
+  const sign = (v, d) => (v > 0 ? '+' : '') + v.toFixed(d);
+  const ratioDelta = delta(rows.map(r => r.ratio), v => sign(v, 2));
+  const waistVals = withVal('waist').map(m => Number(m.waist));
+  const waistDelta = delta(waistVals, v => sign(v, 1) + ' cm');
+  const shortDate = (m) => m ? formatShortDate(m.date) : '';
+  return `
+    <div class="card">
+      <div class="stat-grid flat">
+        <div class="stat"><span class="stat-value">${ratio != null ? ratio.toFixed(2) : '–'}</span><span class="stat-label">shoulder ÷ waist${ratioDelta ? ` (${ratioDelta} since first)` : ''}</span></div>
+        <div class="stat"><span class="stat-value">${lastWaist ? Number(lastWaist.waist) : '–'}</span><span class="stat-label">waist cm${lastWaist ? ' · ' + shortDate(lastWaist) : ''}</span></div>
+        <div class="stat"><span class="stat-value">${lastShoulder ? Number(lastShoulder.shoulder) : '–'}</span><span class="stat-label">shoulders cm${lastShoulder ? ' · ' + shortDate(lastShoulder) : ''}</span></div>
+      </div>
+      ${rows.length >= 2 ? `<p class="muted mt-2">Ratio trend</p>${sparkline(rows.map(r => r.ratio))}` : ''}
+      ${waistVals.length >= 2 ? `<p class="muted mt-2">Waist trend${waistDelta ? ' (' + waistDelta + ' since first)' : ''}</p>${sparkline(waistVals)}` : ''}
+    </div>
+    <div class="row between mt-3"><h2>Entries</h2>${add}</div>
+    ${asc.slice().reverse().map(m => {
+      const r = ratioOf(m.shoulder, m.waist);
+      const bits = [isNum(m.waist) ? `Waist ${Number(m.waist)} cm` : '', isNum(m.shoulder) ? `Shoulders ${Number(m.shoulder)} cm` : '', r != null ? `Ratio ${r.toFixed(2)}` : ''].filter(Boolean);
+      return `
+        <div class="card">
+          <div class="row between">
+            <p class="muted">${formatShortDate(m.date)}</p>
+            <div class="row">
+              <button class="btn small ghost" data-action="edit-measure" data-entry-id="${escapeHtml(m.id)}">Edit</button>
+              <button class="btn small ghost danger-text" data-action="delete-measure" data-entry-id="${escapeHtml(m.id)}" aria-label="Delete measurement">${icon('trash')}</button>
+            </div>
+          </div>
+          <p>${bits.join(' · ')}</p>
+        </div>`;
+    }).join('')}
+  `;
+}
+
+function openMeasureSheet(entry) {
+  const f = entry
+    ? { editId: entry.id, date: entry.date, waist: entry.waist ?? '', shoulder: entry.shoulder ?? '' }
+    : { editId: null, date: todayLocalDate(), waist: '', shoulder: '' };
+  openSheet({ kind: 'measure', form: f });
+}
+
+function renderMeasureSheet() {
+  const f = sheet.form;
+  return `
+    <h2>${f.editId ? 'Edit measurement' : 'Add measurement'}</h2>
+    <label class="field-label mt-3" for="measure-date">Date</label>
+    <input type="date" id="measure-date" data-field="measure-date" value="${escapeHtml(f.date)}">
+    <div class="row mt-3">
+      <div class="grow">
+        <label class="field-label" for="measure-waist">Waist (cm)</label>
+        <input type="number" id="measure-waist" min="0" step="0.1" inputmode="decimal" data-field="measure-waist" value="${escapeHtml(f.waist)}">
+      </div>
+      <div class="grow">
+        <label class="field-label" for="measure-shoulder">Shoulders (cm)</label>
+        <input type="number" id="measure-shoulder" min="0" step="0.1" inputmode="decimal" data-field="measure-shoulder" value="${escapeHtml(f.shoulder)}">
+      </div>
+    </div>
+    <p class="muted mt-2">Fill in one or both. Saving on a date that already has an entry updates it.</p>
+    <div class="row between mt-4">
+      <button class="btn ghost" data-action="close-sheet">Cancel</button>
+      <button class="btn primary" data-action="measure-save">Save</button>
+    </div>
+  `;
+}
+
+function saveMeasure() {
+  const f = sheet.form;
+  const num = (v) => { const n = parseFloat(v); return v !== '' && isFinite(n) && n > 0 ? Math.round(n * 10) / 10 : null; };
+  const waist = num(f.waist), shoulder = num(f.shoulder);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(f.date)) { showToast('Pick a date.'); return; }
+  if (waist == null && shoulder == null) { showToast('Add a waist or shoulder reading.'); return; }
+  let entry = f.editId ? state.measurements.find(m => m.id === f.editId) : null;
+  // Merge into any other entry on the same date.
+  const same = state.measurements.find(m => m.date === f.date && m !== entry);
+  if (entry) {
+    if (same) {
+      same.waist = waist ?? same.waist ?? null;
+      same.shoulder = shoulder ?? same.shoulder ?? null;
+      state.measurements = state.measurements.filter(m => m !== entry);
+    } else {
+      Object.assign(entry, { date: f.date, waist, shoulder });
+    }
+  } else if (same) {
+    if (waist != null) same.waist = waist;
+    if (shoulder != null) same.shoulder = shoulder;
+  } else {
+    state.measurements.push({ id: uid(), date: f.date, waist, shoulder });
+  }
+  saveState();
+  closeSheet();
+  showToast('Measurement saved.');
+}
+
 function renderHistoryTab() {
   const mode = state.ui.historyViewMode;
   const toggle = `
     <div class="tabs-toggle">
       <button class="${mode === 'sessions' ? 'active' : ''}" data-action="history-view" data-mode="sessions">By Session</button>
       <button class="${mode === 'exercise' ? 'active' : ''}" data-action="history-view" data-mode="exercise">By Exercise</button>
+      <button class="${mode === 'body' ? 'active' : ''}" data-action="history-view" data-mode="body">Body</button>
     </div>
   `;
+
+  if (mode === 'body') return `<div class="top-bar"><h1>History</h1><button class="icon-btn gear-btn" data-action="open-settings" aria-label="Settings">${icon('gear')}</button></div>${toggle}${renderBodyView()}`;
 
   if (state.history.length === 0 && state.activities.length === 0) {
     return `<div class="top-bar"><h1>History</h1><button class="icon-btn gear-btn" data-action="open-settings" aria-label="Settings">${icon('gear')}</button></div>${toggle}<div class="empty-state"><p>No sessions logged yet.</p><p>Finish a workout from the Train tab and it'll show up here.</p></div>`;
@@ -2175,6 +2308,8 @@ function importDataFromFile(file) {
         ...base,
         ...parsed,
         routine: { ...base.routine, ...(parsed.routine || {}) },
+        activities: Array.isArray(parsed.activities) ? parsed.activities : [],
+        measurements: Array.isArray(parsed.measurements) ? parsed.measurements : [],
         ui: { ...base.ui, ...(parsed.ui || {}) }
       };
       saveState();
@@ -3068,6 +3203,23 @@ document.addEventListener('click', (e) => {
     case 'sport-save':
       saveSport();
       break;
+    case 'open-measure':
+      openMeasureSheet();
+      break;
+    case 'edit-measure': {
+      const m = state.measurements.find(x => x.id === target.dataset.entryId);
+      if (m) openMeasureSheet(m);
+      break;
+    }
+    case 'delete-measure':
+      if (!confirm('Delete this measurement?')) break;
+      state.measurements = state.measurements.filter(m => m.id !== target.dataset.entryId);
+      saveState();
+      render();
+      break;
+    case 'measure-save':
+      saveMeasure();
+      break;
     case 'history-metric':
       state.ui.historyMetric = target.dataset.metric;
       saveState();
@@ -3218,6 +3370,12 @@ document.addEventListener('input', (e) => {
     if (field === 'edit-reps') st.reps = e.target.value;
     if (field === 'edit-weight') st.weight = e.target.value;
     if (field === 'edit-done') st.completed = e.target.checked;
+    return;
+  }
+
+  if (field.startsWith('measure-')) {
+    const f = sheet && sheet.kind === 'measure' && sheet.form;
+    if (f) f[field.slice(8)] = e.target.value;
     return;
   }
 
