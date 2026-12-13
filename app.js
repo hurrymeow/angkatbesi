@@ -210,6 +210,7 @@ function defaultState() {
     unit: 'kg',
     restSeconds: 90,
     petInRest: true,
+    restCountUp: false,
     bodyweight: '',
     routine: {
       name: 'My Routine',
@@ -277,7 +278,7 @@ let storagePersisted = null;
 
 // Rest timer lives outside persisted state — it doesn't need to survive a reload.
 // Counts down to a fixed end time so it stays correct when the phone throttles a hidden tab.
-let restState = { running: false, remaining: 0, duration: Number(state.restSeconds) || 90, endsAt: 0, pb: false };
+let restState = { running: false, remaining: 0, duration: Number(state.restSeconds) || 90, endsAt: 0, pb: false, alerted: false };
 let restIntervalHandle = null;
 
 function uid() {
@@ -901,7 +902,16 @@ function closeRestNotification() {
 function tickRestTimer() {
   if (!restState.running) return;
   restState.remaining = Math.max(0, Math.ceil((restState.endsAt - Date.now()) / 1000));
-  if (restState.remaining <= 0) {
+  if (restState.remaining <= 0 && state.restCountUp) {
+    // Stopwatch mode: alert once at the target, then keep counting up until skipped.
+    if (!restState.alerted) {
+      restState.alerted = true;
+      closeRestNotification();
+      beep();
+      if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+      showToast('Rest target reached');
+    }
+  } else if (restState.remaining <= 0) {
     clearRestInterval();
     restState.running = false;
     closeRestNotification();
@@ -918,7 +928,7 @@ function tickRestTimer() {
 function startRestTimer() {
   clearRestInterval();
   const duration = Number(state.restSeconds) || 90;
-  restState = { running: true, remaining: duration, duration, endsAt: Date.now() + duration * 1000, pb: false };
+  restState = { running: true, remaining: duration, duration, endsAt: Date.now() + duration * 1000, pb: false, alerted: false };
   restIntervalHandle = setInterval(tickRestTimer, 1000);
   // Called from a tap, so the permission prompt is allowed here.
   if ('Notification' in window && Notification.permission === 'default') {
@@ -932,7 +942,8 @@ function adjustRestTimer(deltaSeconds) {
   if (!restState.running) return;
   restState.endsAt = Math.max(Date.now(), restState.endsAt + deltaSeconds * 1000);
   restState.remaining = Math.max(0, Math.ceil((restState.endsAt - Date.now()) / 1000));
-  restState.duration = Math.max(restState.duration, restState.remaining);
+  restState.duration = state.restCountUp ? Math.max(1, restState.duration + deltaSeconds) : Math.max(restState.duration, restState.remaining);
+  if (restState.remaining > 0) restState.alerted = false;
   updateRestBannerDom();
   showRestNotification();
 }
@@ -948,7 +959,7 @@ function skipRestTimer() {
 function stopRestTimerSilently() {
   clearRestInterval();
   if (restState.running) closeRestNotification();
-  restState = { running: false, remaining: 0, duration: Number(state.restSeconds) || 90, endsAt: 0, pb: false };
+  restState = { running: false, remaining: 0, duration: Number(state.restSeconds) || 90, endsAt: 0, pb: false, alerted: false };
 }
 
 // Catch up straight away when the app comes back to the foreground.
@@ -958,9 +969,24 @@ function updateRestBannerDom() {
   const remEl = document.getElementById('rest-remaining');
   const barEl = document.getElementById('rest-progress-bar');
   if (!remEl || !barEl) return;
-  remEl.textContent = formatMMSS(restState.remaining);
-  const pct = restState.duration ? Math.max(0, Math.min(100, (restState.remaining / restState.duration) * 100)) : 0;
-  barEl.style.width = pct + '%';
+  remEl.innerHTML = restTimeHtml();
+  barEl.style.width = restPct() + '%';
+}
+
+// Stopwatch mode shows time elapsed since the set ended, with the target as a quiet reference.
+function restElapsed() {
+  return Math.max(0, Math.floor((Date.now() - (restState.endsAt - restState.duration * 1000)) / 1000));
+}
+
+function restTimeHtml() {
+  if (!state.restCountUp) return formatMMSS(restState.remaining);
+  return formatMMSS(restElapsed()) + ' <span class="rest-target muted">/ ' + formatMMSS(restState.duration) + '</span>';
+}
+
+function restPct() {
+  if (!restState.duration) return 0;
+  const f = state.restCountUp ? restElapsed() : restState.remaining;
+  return Math.max(0, Math.min(100, (f / restState.duration) * 100));
 }
 
 function restPet() {
@@ -971,12 +997,12 @@ function restPet() {
 
 function renderRestBanner() {
   if (!restState.running) return '';
-  const pct = restState.duration ? Math.max(0, Math.min(100, (restState.remaining / restState.duration) * 100)) : 0;
+  const pct = restPct();
   return `
     <div class="rest-banner" id="rest-banner">
       <div class="row between">
         <span class="rest-label">${state.petInRest ? restPet() : ''}Rest</span>
-        <span id="rest-remaining" class="rest-remaining-text">${formatMMSS(restState.remaining)}</span>
+        <span id="rest-remaining" class="rest-remaining-text">${restTimeHtml()}</span>
       </div>
       <div class="rest-progress-track"><div class="rest-progress-fill" id="rest-progress-bar" style="width:${pct}%"></div></div>
       <div class="row mt-2">
@@ -2177,6 +2203,8 @@ function renderSettingsTab() {
         <input type="text" data-field="unit" value="${escapeHtml(state.unit)}" maxlength="6"></label>
       <label class="set-row"><span>Rest timer <span class="muted">sec</span></span>
         <input type="number" min="0" step="5" data-field="rest-seconds" value="${escapeHtml(state.restSeconds)}"></label>
+      <label class="set-row"><span>Rest as stopwatch <span class="muted">counts up</span></span>
+        <input type="checkbox" class="set-check" data-field="rest-count-up"${state.restCountUp ? ' checked' : ''}></label>
       <label class="set-row"><span>Show ${PET_NAME} during rest</span>
         <input type="checkbox" class="set-check" data-field="pet-in-rest"${state.petInRest ? ' checked' : ''}></label>
       <label class="set-row"><span>Bodyweight <span class="muted">${unitLabel()}</span></span>
@@ -3464,6 +3492,10 @@ document.addEventListener('input', (e) => {
     }
     case 'unit':
       state.unit = e.target.value;
+      saveState();
+      break;
+    case 'rest-count-up':
+      state.restCountUp = e.target.checked;
       saveState();
       break;
     case 'pet-in-rest':
