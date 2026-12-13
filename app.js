@@ -1902,7 +1902,7 @@ function renderSportCard(entry) {
   const expanded = state.ui.expandedHistoryIds.includes(entry.id);
   const est = Health.estimateActivity(entry, state.bodyweight, state.unit);
   return `
-    <div class="card">
+    <div class="card" id="h-${entry.id}">
       <button class="disclosure" data-action="toggle-history-expand" data-entry-id="${entry.id}" aria-expanded="${expanded}">
         <span class="disclosure-text">
           <h3>${escapeHtml(entry.name)}</h3>
@@ -2086,6 +2086,56 @@ function saveMeasure() {
   showToast('Measurement saved.');
 }
 
+// Month shown in the History calendar. Not persisted; resets to the current month.
+let historyCalMonth = null;
+
+function dayKeyOf(iso) {
+  const d = new Date(iso);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+function renderHistoryCalendar() {
+  const now = new Date();
+  if (!historyCalMonth) historyCalMonth = { y: now.getFullYear(), m: now.getMonth() };
+  const { y, m } = historyCalMonth;
+  const days = new Map();
+  for (const e of [...state.history, ...state.activities]) {
+    if (isNaN(new Date(e.date).getTime())) continue;
+    const k = dayKeyOf(e.date);
+    const d = days.get(k) || { lift: false, sport: false };
+    if (e.sport) d.sport = true; else d.lift = true;
+    days.set(k, d);
+  }
+  const first = new Date(y, m, 1);
+  const lead = (first.getDay() + 6) % 7;
+  const total = new Date(y, m + 1, 0).getDate();
+  const todayKey = dayKeyOf(now);
+  let cells = '';
+  for (let i = 0; i < lead; i++) cells += '<span class="cal-cell"></span>';
+  let count = 0;
+  for (let d = 1; d <= total; d++) {
+    const k = y + '-' + String(m + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+    const info = days.get(k);
+    const cls = 'cal-cell' + (info ? (info.lift ? ' lift' : ' sport') : '') + (k === todayKey ? ' today' : '');
+    if (info) count++;
+    cells += info
+      ? `<button class="${cls}" data-action="cal-day" data-day="${k}" aria-label="${k}, trained">${d}</button>`
+      : `<span class="${cls}">${d}</span>`;
+  }
+  const label = first.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const atNow = y === now.getFullYear() && m === now.getMonth();
+  return `
+    <div class="card cal">
+      <div class="row between">
+        <button class="icon-btn" data-action="cal-nav" data-dir="-1" aria-label="Previous month">${icon('chevDown')}</button>
+        <button class="cal-title" data-action="cal-today" ${atNow ? 'disabled' : ''}>${label}</button>
+        <button class="icon-btn" data-action="cal-nav" data-dir="1" aria-label="Next month">${icon('chevDown')}</button>
+      </div>
+      <div class="cal-grid">${['M','T','W','T','F','S','S'].map(x => `<span class="cal-dow">${x}</span>`).join('')}${cells}</div>
+      <p class="muted cal-foot"><span><span class="mono">${count}</span> day${count === 1 ? '' : 's'} trained</span><span class="cal-key"><i class="lift"></i>Lift <i class="sport"></i>Sport</span></p>
+    </div>`;
+}
+
 function renderHistoryTab() {
   const mode = state.ui.historyViewMode;
   const toggle = `
@@ -2158,13 +2208,14 @@ function renderHistoryTab() {
   return `
     <div class="top-bar"><h1>History</h1><button class="icon-btn gear-btn" data-action="open-settings" aria-label="Settings">${icon('gear')}</button></div>
     ${toggle}
+    ${renderHistoryCalendar()}
     ${[...state.history, ...state.activities].sort((a, b) => Date.parse(b.date) - Date.parse(a.date)).map(entry => {
       if (entry.sport) return renderSportCard(entry);
       const expanded = state.ui.expandedHistoryIds.includes(entry.id);
       const prCount = (prs.get(entry.id) || []).length;
       const { done } = entrySetCounts(entry);
       return `
-      <div class="card">
+      <div class="card" id="h-${entry.id}">
         <button class="disclosure" data-action="toggle-history-expand" data-entry-id="${entry.id}" aria-expanded="${expanded}">
           <span class="disclosure-text">
             <h3>${escapeHtml(entry.sessionName)}</h3>
@@ -3263,6 +3314,26 @@ document.addEventListener('click', (e) => {
     case 'rename-save':
       if (sheet && sheet.kind === 'rename-exercise') saveRename();
       break;
+    case 'cal-nav': {
+      const d = new Date(historyCalMonth.y, historyCalMonth.m + Number(target.dataset.dir), 1);
+      historyCalMonth = { y: d.getFullYear(), m: d.getMonth() };
+      render();
+      break;
+    }
+    case 'cal-today':
+      historyCalMonth = null;
+      render();
+      break;
+    case 'cal-day': {
+      const hit = [...state.history, ...state.activities].filter(e => dayKeyOf(e.date) === target.dataset.day);
+      if (!hit.length) break;
+      for (const e of hit) if (!state.ui.expandedHistoryIds.includes(e.id)) state.ui.expandedHistoryIds.push(e.id);
+      saveState();
+      render();
+      const el = document.getElementById('h-' + hit[0].id);
+      if (el) el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      break;
+    }
     case 'history-view': {
       state.ui.historyViewMode = target.dataset.mode;
       saveState();
